@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { COURSE_SUMMARY } from '../data/bootcampData';
 import aiChipBg from '../assets/images/ai_chip_original_bg_1785136173674.jpg';
 import { ScrollReveal } from './ScrollReveal';
@@ -17,12 +17,148 @@ import {
   Zap
 } from 'lucide-react';
 
+const SHEET_ID = '1qGjGea8cKHfza8-TKSY7KCivIjKYZiRngCgSWeMZ2OA';
+const SHEET_CSV_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv&gid=0`;
+const SHEET_GVIZ_D8_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('시트1')}&range=D8`;
+
+function parseCsv(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const char = csvText[i];
+    const nextChar = csvText[i + 1];
+
+    if (inQuotes) {
+      if (char === '"' && nextChar === '"') {
+        cell += '"';
+        i++;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        cell += char;
+      }
+    } else {
+      if (char === '"') {
+        inQuotes = true;
+      } else if (char === ',') {
+        row.push(cell);
+        cell = '';
+      } else if (char === '\r' && nextChar === '\n') {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+        i++;
+      } else if (char === '\n' || char === '\r') {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += char;
+      }
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+async function fetchD8Schedule(signal?: AbortSignal): Promise<string | null> {
+  const cacheBuster = Date.now();
+
+  try {
+    const response = await fetch(`${SHEET_CSV_URL}&_=${cacheBuster}`, {
+      cache: 'no-store',
+      signal,
+    });
+    if (response.ok) {
+      const csvText = await response.text();
+      const rows = parseCsv(csvText);
+      // D8 -> Row 8 (index 7), Column D (index 3)
+      const d8Value = rows[7]?.[3]?.trim();
+      if (d8Value) {
+        return d8Value.replace(/\r\n/g, '\n');
+      }
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+  }
+
+  try {
+    const fallbackResponse = await fetch(`${SHEET_GVIZ_D8_URL}&_=${cacheBuster}`, {
+      cache: 'no-store',
+      signal,
+    });
+    if (fallbackResponse.ok) {
+      const csvText = await fallbackResponse.text();
+      const rows = parseCsv(csvText);
+      const d8Value = rows[0]?.[0]?.trim();
+      if (d8Value) {
+        return d8Value.replace(/\r\n/g, '\n');
+      }
+    }
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+  }
+
+  return null;
+}
+
 interface HeroSectionProps {
   onOpenApplication: () => void;
   onOpenCalculator: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({ onOpenApplication, onOpenCalculator }) => {
+  const [liveDuration, setLiveDuration] = useState<string | null>(null);
+  const [isLoadingSchedule, setIsLoadingSchedule] = useState<boolean>(true);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const loadSchedule = async () => {
+      try {
+        const value = await fetchD8Schedule(controller.signal);
+        if (!controller.signal.aborted && value) {
+          setLiveDuration(value);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingSchedule(false);
+        }
+      }
+    };
+
+    loadSchedule();
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        loadSchedule();
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      controller.abort();
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
   return (
     <section id="hero" className="relative pt-28 pb-16 md:pt-36 md:pb-24 overflow-hidden w-full max-w-full">
       {/* AI Chip Tech Background Image & Edge Blending */}
@@ -108,7 +244,11 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onOpenApplication, onO
                   </div>
                   <div>
                     <span className="text-xs font-medium text-gray-400 block">개강일정</span>
-                    <span className="text-sm font-bold text-white">{COURSE_SUMMARY.duration}</span>
+                    <span className="text-sm font-bold text-white whitespace-pre-line block leading-snug">
+                      {isLoadingSchedule && !liveDuration
+                        ? '일정 확인 중...'
+                        : (liveDuration || COURSE_SUMMARY.duration)}
+                    </span>
                   </div>
                 </div>
 
